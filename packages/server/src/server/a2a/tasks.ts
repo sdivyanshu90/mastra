@@ -1,4 +1,4 @@
-import type { Message, Task, TaskStatus, TaskContext, TaskArtifactUpdateEvent, Artifact } from '@mastra/core/a2a';
+import type { Message, Task, TaskStatus, TaskContext, TaskArtifactUpdateEvent } from '@mastra/core/a2a';
 import { MastraA2AError } from '@mastra/core/a2a';
 import type { IMastraLogger } from '@mastra/core/logger';
 import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY } from '@mastra/core/request-context';
@@ -19,7 +19,7 @@ export function applyUpdateToTask(
   current: Task,
   update: Omit<TaskStatus, 'timestamp'> | TaskArtifactUpdateEvent,
 ): Task {
-  let newTask = structuredClone(current);
+  const newTask = structuredClone(current);
 
   if (isTaskStatusUpdate(update)) {
     // Merge status update
@@ -29,13 +29,7 @@ export function applyUpdateToTask(
       timestamp: new Date().toISOString(),
     };
   } else if (isArtifactUpdate(update)) {
-    // Handle artifact update
-    if (!newTask.artifacts) {
-      newTask.artifacts = [];
-    } else {
-      // Ensure we're working with a copy of the artifacts array
-      newTask.artifacts = [...newTask.artifacts];
-    }
+    newTask.artifacts = [...(newTask.artifacts ?? [])];
 
     const artifact = update.artifact;
     const existingIndex = newTask.artifacts.findIndex(a => a.name === artifact.name);
@@ -43,17 +37,13 @@ export function applyUpdateToTask(
 
     if (existingArtifact) {
       if (update.append) {
-        // Create a deep copy for modification to avoid mutating original
-        const appendedArtifact = JSON.parse(JSON.stringify(existingArtifact)) as Artifact;
-        appendedArtifact.parts.push(...artifact.parts);
-        if (artifact.metadata) {
-          appendedArtifact.metadata = {
-            ...(appendedArtifact.metadata || {}),
-            ...artifact.metadata,
-          };
-        }
-        if (artifact.description) appendedArtifact.description = artifact.description;
-        newTask.artifacts[existingIndex] = appendedArtifact; // Replace with appended version
+        // Reuse the cloned parts without mutating an array shared with another artifact.
+        newTask.artifacts[existingIndex] = {
+          ...existingArtifact,
+          parts: existingArtifact.parts.concat(artifact.parts),
+          ...(artifact.metadata && { metadata: { ...existingArtifact.metadata, ...artifact.metadata } }),
+          ...(artifact.description && { description: artifact.description }),
+        };
       } else {
         // Overwrite artifact at index (with a copy of the update)
         newTask.artifacts[existingIndex] = { ...artifact };

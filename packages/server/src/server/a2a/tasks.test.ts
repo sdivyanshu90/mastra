@@ -2,7 +2,7 @@ import type { Message, Task } from '@mastra/core/a2a';
 import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '@mastra/core/request-context';
 import { describe, expect, it, vi } from 'vitest';
 import { InMemoryTaskStore } from './store';
-import { loadOrCreateTask } from './tasks';
+import { applyUpdateToTask, loadOrCreateTask } from './tasks';
 
 function createMessage(messageId: string, text: string): Message {
   return {
@@ -112,4 +112,57 @@ describe('loadOrCreateTask', () => {
     expect(task.history?.map(message => message.messageId)).toEqual(['message-1', 'message-2', 'message-3']);
     expect(taskStore.getVersion({ agentId, taskId })).toBe(3);
   });
+});
+
+it('keeps earlier task snapshots intact as streamed artifact parts are appended', async () => {
+  const taskStore = new InMemoryTaskStore();
+  const parts = [{ kind: 'text', text: 'Hello' }] as const;
+  const sharedParts = [...parts];
+  const initial: Task = {
+    id: 'task',
+    kind: 'task',
+    contextId: 'context',
+    status: { state: 'working' },
+    artifacts: [
+      {
+        artifactId: 'answer',
+        name: 'answer',
+        parts: sharedParts,
+        metadata: { format: 'plain', progress: 1 },
+      },
+      { artifactId: 'preview', name: 'preview', parts: sharedParts },
+    ],
+  };
+  const identity = { agentId: 'agent', taskId: initial.id };
+  await taskStore.save({ agentId: identity.agentId, data: initial });
+  const previous = (await taskStore.load(identity))!;
+
+  const next = applyUpdateToTask(previous, {
+    kind: 'artifact-update',
+    taskId: initial.id,
+    contextId: initial.contextId,
+    append: true,
+    lastChunk: true,
+    artifact: {
+      artifactId: 'answer',
+      name: 'answer',
+      parts: [{ kind: 'text', text: ' world' }],
+      metadata: { progress: 2 },
+      description: 'Completed answer',
+    },
+  });
+  await taskStore.save({ agentId: identity.agentId, data: next });
+
+  expect(previous.artifacts?.[0]).toEqual(initial.artifacts?.[0]);
+  expect(previous.artifacts?.[0]?.parts).toEqual([{ kind: 'text', text: 'Hello' }]);
+  expect((await taskStore.load(identity))?.artifacts?.[0]).toMatchObject({
+    parts: [
+      { kind: 'text', text: 'Hello' },
+      { kind: 'text', text: ' world' },
+    ],
+    metadata: { format: 'plain', progress: 2 },
+    description: 'Completed answer',
+  });
+  expect(next.artifacts?.[1]?.parts).toEqual(parts);
+  expect(next.artifacts?.[0]?.parts[0]).not.toBe(previous.artifacts?.[0]?.parts[0]);
 });
