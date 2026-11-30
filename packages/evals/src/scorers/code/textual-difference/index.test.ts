@@ -28,6 +28,23 @@ describe('TextualDifferenceMetric', () => {
     expect(result.preprocessStepResult?.changes).toBe(1);
   });
 
+  it('scores a small edit surrounded by a long unchanged document exactly', async () => {
+    const header = 'The order summary includes a tracking number. '.repeat(60);
+    const footer = ' See your account for delivery updates.'.repeat(60);
+    const original = header + 'blue' + footer;
+    const edited = header + 'glue' + footer;
+
+    const result = await scorer.run(
+      createAgentTestRun({
+        inputMessages: [createTestMessage({ content: original, role: 'user', id: 'test-input' })],
+        output: [createTestMessage({ content: edited, role: 'assistant', id: 'test-output' })],
+      }),
+    );
+
+    expect(result.score).toBe((original.length - 1) / original.length);
+    expect(result.preprocessStepResult).toMatchObject({ changes: 1, confidence: 1, lengthDiff: 0 });
+  });
+
   it('should handle word additions', async () => {
     const inputMessages = [createTestMessage({ content: 'The quick brown fox', role: 'user', id: 'test-input' })];
     const output = [createTestMessage({ content: 'The very quick brown fox', role: 'assistant', id: 'test-output' })];
