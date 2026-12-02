@@ -445,51 +445,31 @@ export class WorkflowsRedis extends WorkflowsStorage {
     workflowName?: string;
   }): Promise<WorkflowRun | null> {
     try {
-      const workflowNamePattern = workflowName ? escapeGlob(workflowName) : '*';
-      const canonicalPattern = `${escapeGlob(getKey(TABLE_WORKFLOW_SNAPSHOT, { namespace: 'workflows' }))}:workflow_name:${workflowNamePattern}:run_id:${escapeGlob(runId)}`;
-      const keys = [
-        ...(await this.db.scanKeys(canonicalPattern)),
-        ...(await this.db.scanKeys(`${canonicalPattern}:resourceId:*`)),
-      ];
-
-      if (keys.length === 0) {
-        return null;
+      if (workflowName) {
+        const raw = await this.client.get(snapshotKey('workflows', workflowName, runId));
+        const data = raw ? (JSON.parse(raw) as Record<string, unknown> | null) : null;
+        if (data?.run_id === runId && data.workflow_name === workflowName) {
+          return parseWorkflowRun(data);
+        }
       }
 
-      const results = await this.client.mGet(keys);
-      const workflows = results
-        .filter((data): data is string => data !== null)
-        .map(
-          data =>
-            JSON.parse(data) as {
-              workflow_name: string;
-              run_id: string;
-              snapshot: WorkflowRunState | string;
-              createdAt: string | Date;
-              updatedAt: string | Date;
-              resourceId: string;
-            },
-        );
+      const canonicalPattern = `${escapeGlob(getKey(TABLE_WORKFLOW_SNAPSHOT, { namespace: 'workflows' }))}:workflow_name:*:run_id:${escapeGlob(runId)}`;
+      const keys = workflowName
+        ? await this.db.scanKeys(legacySnapshotKeyPattern('workflows', workflowName, runId))
+        : [
+            ...(await this.db.scanKeys(canonicalPattern)),
+            ...(await this.db.scanKeys(`${canonicalPattern}:resourceId:*`)),
+          ];
 
-      const data = workflows.find(workflow => {
-        if (!workflow) {
-          return false;
+      if (keys.length === 0) return null;
+      for (const raw of await this.client.mGet(keys)) {
+        const data = raw === null ? null : (JSON.parse(raw) as Record<string, unknown> | null);
+        if (data?.run_id === runId && (!workflowName || data.workflow_name === workflowName)) {
+          return parseWorkflowRun(data);
         }
-
-        const runIdMatch = workflow.run_id === runId;
-
-        if (workflowName) {
-          return runIdMatch && workflow.workflow_name === workflowName;
-        }
-
-        return runIdMatch;
-      });
-
-      if (!data) {
-        return null;
       }
 
-      return parseWorkflowRun(data as Record<string, unknown>);
+      return null;
     } catch (error) {
       throw new MastraError(
         {

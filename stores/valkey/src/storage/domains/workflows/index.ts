@@ -168,7 +168,7 @@ export class WorkflowsValkey extends WorkflowsStorage {
       const record = JSON.parse(data) as SnapshotRecord;
       // The canonical key can hold a legacy record of a shorter run ID whose key is byte-identical
       // (`run_id:r:resourceId:x`); only the record naming this run may be returned.
-      return recordMatchesRun(record, namespace, workflowName, runId) ? record : null;
+      return record && recordMatchesRun(record, namespace, workflowName, runId) ? record : null;
     };
     const canonicalKey = snapshotKey(namespace, workflowName, runId);
 
@@ -607,58 +607,27 @@ export class WorkflowsValkey extends WorkflowsStorage {
     workflowName?: string;
   }): Promise<WorkflowRun | null> {
     try {
-      const workflowNamePattern = workflowName ? escapeGlob(workflowName) : '*';
-      const canonicalPattern = `${escapeGlob(getKey(TABLE_WORKFLOW_SNAPSHOT, { namespace: 'workflows' }))}:workflow_name:${workflowNamePattern}:run_id:${escapeGlob(runId)}`;
+      if (workflowName) {
+        const data = await this.getSnapshotRecord('workflows', workflowName, runId);
+        return data ? parseWorkflowRun(data) : null;
+      }
+
+      const canonicalPattern = `${escapeGlob(getKey(TABLE_WORKFLOW_SNAPSHOT, { namespace: 'workflows' }))}:workflow_name:*:run_id:${escapeGlob(runId)}`;
       const keys = [
         ...(await this.db.scanKeys(canonicalPattern)),
         ...(await this.db.scanKeys(`${canonicalPattern}:resourceId:*`)),
       ];
 
-      if (keys.length === 0) {
-        return null;
+      if (keys.length === 0) return null;
+      for (const raw of await this.client.mGet(keys)) {
+        const data = raw === null ? null : (JSON.parse(raw) as Record<string, unknown> | null);
+        // Legacy candidate patterns can also match records in other namespaces.
+        if (data?.run_id === runId && (data.namespace ?? 'workflows') === 'workflows') {
+          return parseWorkflowRun(data);
+        }
       }
 
-      const results = await this.client.mGet(keys);
-      const workflows = results
-        .filter((data): data is string => data !== null)
-        .map(
-          data =>
-            JSON.parse(data) as {
-              workflow_name: string;
-              run_id: string;
-              snapshot: WorkflowRunState | string;
-              createdAt: string | Date;
-              updatedAt: string | Date;
-              resourceId: string;
-              namespace?: string;
-            },
-        );
-
-      const data = workflows.find(workflow => {
-        if (!workflow) {
-          return false;
-        }
-
-        // The `…:resourceId:*` scan can match a record in a namespace that merely starts with
-        // `workflows` (e.g. `workflows:archive`), so only this store's default namespace counts.
-        if ((workflow.namespace ?? 'workflows') !== 'workflows') {
-          return false;
-        }
-
-        const runIdMatch = workflow.run_id === runId;
-
-        if (workflowName) {
-          return runIdMatch && workflow.workflow_name === workflowName;
-        }
-
-        return runIdMatch;
-      });
-
-      if (!data) {
-        return null;
-      }
-
-      return parseWorkflowRun(data as Record<string, unknown>);
+      return null;
     } catch (error) {
       throw new MastraError(
         {
