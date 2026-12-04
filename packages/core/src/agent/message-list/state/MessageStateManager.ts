@@ -274,8 +274,20 @@ export class MessageStateManager {
     state: ReturnType<typeof this.serializeSourceTracking>,
     messages: MastraDBMessage[],
   ): void {
-    const deserializeSet = (ids: string[]) =>
-      new Set(ids.map(id => messages.find(m => m.id === id)).filter(Boolean) as MastraDBMessage[]);
+    const messagesById = new Map<string, MastraDBMessage>();
+    for (const message of messages) {
+      // Keep the first match when a stored list contains a duplicate ID.
+      if (!messagesById.has(message.id)) messagesById.set(message.id, message);
+    }
+
+    const deserializeSet = (ids: string[]) => {
+      const restored = new Set<MastraDBMessage>();
+      for (const id of ids) {
+        const message = messagesById.get(id);
+        if (message) restored.add(message);
+      }
+      return restored;
+    };
 
     this.memoryMessages = deserializeSet(state.memoryMessages);
     this.newUserMessages = deserializeSet(state.newUserMessages);
