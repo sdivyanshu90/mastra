@@ -464,12 +464,25 @@ export class MemoryLibSQL extends MemoryStorage {
   }) {
     if (!include || include.length === 0) return null;
 
-    // Phase 1: Batch-fetch metadata for all target messages in a single query.
-    // This eliminates the correlated subselects that previously ran per-subquery.
     const targetIds = include.map(inc => inc.id).filter(Boolean);
     if (targetIds.length === 0) return null;
 
     const resourceCondition = resourceId ? ` AND "resourceId" = ?` : '';
+    if (include.every(item => (item.withPreviousMessages ?? 0) === 0 && (item.withNextMessages ?? 0) === 0)) {
+      // One bound ID list avoids SQLite's compound SELECT and parameter limits for exact includes.
+      const idsJson = JSON.stringify(targetIds);
+      const result = await this.#client.execute({
+        sql: `SELECT id, content, role, type, "createdAt", thread_id, "resourceId"
+              FROM "${TABLE_MESSAGES}"
+              WHERE id IN (SELECT value FROM json_each(?))${resourceCondition}
+              ORDER BY "createdAt" ASC, id ASC`,
+        args: resourceId ? [idsJson, resourceId] : [idsJson],
+      });
+      return result.rows.map(row => this.parseRow(row));
+    }
+
+    // Phase 1: Batch-fetch metadata for all target messages in a single query.
+    // This eliminates the correlated subselects that previously ran per-subquery.
     const idPlaceholders = targetIds.map(() => '?').join(', ');
     // Found by message id, so without a resource a queued row named here is returned as stored.
     const targetResult = await this.#client.execute({
