@@ -1190,12 +1190,17 @@ export class MemoryStorageClickhouse extends MemoryStorage {
     }
 
     try {
-      const messageIds = messages.map(m => m.id);
+      const messageIds = messages.map(message => message.id);
+      const updatesById = new Map<string, (typeof messages)[number]>();
+      for (const message of messages) {
+        // Use the first update when a batch contains the same message ID more than once.
+        if (!updatesById.has(message.id)) updatesById.set(message.id, message);
+      }
 
       // Get existing messages
       const existingResult = await this.client.query({
-        query: `SELECT id, content, role, type, "createdAt", thread_id AS "threadId", "resourceId" FROM ${TABLE_MESSAGES} WHERE id IN (${messageIds.map((_, i) => `{id_${i}:String}`).join(',')})`,
-        query_params: messageIds.reduce((acc, m, i) => ({ ...acc, [`id_${i}`]: m }), {}),
+        query: `SELECT id, content, role, type, "createdAt", thread_id AS "threadId", "resourceId" FROM ${TABLE_MESSAGES} WHERE id IN {messageIds:Array(String)}`,
+        query_params: { messageIds },
         clickhouse_settings: {
           date_time_input_format: 'best_effort',
           date_time_output_format: 'iso',
@@ -1230,7 +1235,7 @@ export class MemoryStorageClickhouse extends MemoryStorage {
       const writtenContent = new Map<string, string>();
 
       for (const existingMessage of parsedExistingMessages) {
-        const updatePayload = messages.find(m => m.id === existingMessage.id);
+        const updatePayload = updatesById.get(existingMessage.id);
         if (!updatePayload) continue;
 
         const { id, ...fieldsToUpdate } = updatePayload;
@@ -1335,7 +1340,7 @@ export class MemoryStorageClickhouse extends MemoryStorage {
       }
 
       for (const existingMessage of parsedExistingMessages) {
-        const updatePayload = messages.find(m => m.id === existingMessage.id);
+        const updatePayload = updatesById.get(existingMessage.id);
         if (!updatePayload) continue;
 
         const { id, ...fieldsToUpdate } = updatePayload;

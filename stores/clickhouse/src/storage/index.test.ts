@@ -510,6 +510,45 @@ describe('ClickHouse memory updateMessages', () => {
     await memory.init();
   });
 
+  // The initial lookup used a separate HTTP form field for each ID (#32636).
+  it('handles a bulk update when most requested messages have already expired', async () => {
+    const messageId = crypto.randomUUID();
+    const threadId = crypto.randomUUID();
+    const resourceId = 'bulk-update-resource';
+    const now = new Date();
+    await memory.saveThread({
+      thread: { id: threadId, resourceId, title: 'Bulk update', createdAt: now, updatedAt: now },
+    });
+    try {
+      await memory.saveMessages({
+        messages: [
+          {
+            id: messageId,
+            threadId,
+            resourceId,
+            role: 'user',
+            createdAt: now,
+            content: { format: 2, parts: [{ type: 'text', text: 'Retained' }] },
+          },
+        ],
+      });
+      const expired = Array.from({ length: 1500 }, (_, index) => ({
+        id: `expired-${threadId}-${index}`,
+        content: { metadata: { archived: true } },
+      }));
+
+      const updated = await memory.updateMessages({
+        messages: [...expired, { id: messageId, content: { metadata: { archived: true } } }],
+      });
+
+      expect(updated.map(message => message.id)).toEqual([messageId]);
+      const { messages } = await memory.listMessagesById({ messageIds: [messageId] });
+      expect(messages[0]?.content.metadata).toMatchObject({ archived: true });
+    } finally {
+      await memory.deleteThread({ threadId });
+    }
+  });
+
   it('applies a partial content update in place without deleting and re-inserting the message', async () => {
     const threadId = `thread-update-${Date.now()}`;
     const resourceId = 'resource-update';
