@@ -58,6 +58,9 @@ function jsonDataArg(value: unknown): string | null {
   return value === undefined ? null : JSON.stringify(value);
 }
 
+// Bound each INSERT below PostgreSQL's parameter limit and keep the SQL size manageable.
+const DATASET_ITEM_INSERT_BATCH_SIZE = 1000;
+
 // Read arbitrary JSON as text so pg cannot collapse JSON null into SQL NULL or
 // cause JSON-looking strings to be parsed a second time by the row transformers.
 const ITEM_SELECT_COLUMNS = [...Object.keys(DATASET_ITEMS_SCHEMA), 'createdAtZ', 'updatedAtZ']
@@ -1073,16 +1076,18 @@ export class DatasetsPG extends DatasetsStorage {
           const now = new Date();
           const nowIso = now.toISOString();
           await t.none(`UPDATE ${datasetsTable} SET "version" = $2 WHERE "id" = $1`, [input.datasetId, newVersion]);
-          for (const { id, item } of plan.inserts) {
-            await t.none(
-              `INSERT INTO ${itemsTable} ("id","datasetId","datasetVersion","externalId","organizationId","projectId","validTo","isDeleted","input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ","updatedAt","updatedAtZ") VALUES ($1,$2,$3,$4,$5,$6,NULL,false,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
-              [
+          for (let start = 0; start < plan.inserts.length; start += DATASET_ITEM_INSERT_BATCH_SIZE) {
+            const values: unknown[] = [];
+            const rows = plan.inserts.slice(start, start + DATASET_ITEM_INSERT_BATCH_SIZE).map(({ id, item }) => {
+              const row = [
                 id,
                 input.datasetId,
                 newVersion,
                 item.externalId ?? null,
                 dataset.organizationId ?? null,
                 dataset.projectId ?? null,
+                null,
+                false,
                 JSON.stringify(item.input),
                 jsonDataArg(item.groundTruth),
                 jsonDataArg(item.expectedTrajectory),
@@ -1096,27 +1101,34 @@ export class DatasetsPG extends DatasetsStorage {
                 nowIso,
                 nowIso,
                 nowIso,
-              ],
-            );
-            resolved.set(id, {
-              id,
-              datasetId: input.datasetId,
-              datasetVersion: newVersion,
-              externalId: item.externalId ?? null,
-              organizationId: dataset.organizationId ?? null,
-              projectId: dataset.projectId ?? null,
-              input: item.input,
-              groundTruth: item.groundTruth,
-              expectedTrajectory: item.expectedTrajectory,
-              toolMocks: item.toolMocks,
-              unmockedToolPolicy: item.unmockedToolPolicy,
-              scorerIds: item.scorerIds,
-              requestContext: item.requestContext,
-              metadata: item.metadata,
-              source: item.source,
-              createdAt: now,
-              updatedAt: now,
+              ];
+              const placeholders = row.map((_, index) => `$${values.length + index + 1}`);
+              values.push(...row);
+              resolved.set(id, {
+                id,
+                datasetId: input.datasetId,
+                datasetVersion: newVersion,
+                externalId: item.externalId ?? null,
+                organizationId: dataset.organizationId ?? null,
+                projectId: dataset.projectId ?? null,
+                input: item.input,
+                groundTruth: item.groundTruth,
+                expectedTrajectory: item.expectedTrajectory,
+                toolMocks: item.toolMocks,
+                unmockedToolPolicy: item.unmockedToolPolicy,
+                scorerIds: item.scorerIds,
+                requestContext: item.requestContext,
+                metadata: item.metadata,
+                source: item.source,
+                createdAt: now,
+                updatedAt: now,
+              });
+              return `(${placeholders.join(',')})`;
             });
+            await t.none(
+              `INSERT INTO ${itemsTable} ("id","datasetId","datasetVersion","externalId","organizationId","projectId","validTo","isDeleted","input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ","updatedAt","updatedAtZ") VALUES ${rows.join(',')}`,
+              values,
+            );
           }
           await t.none(
             `INSERT INTO ${versionsTable} ("id","datasetId","version","createdAt","createdAtZ") VALUES ($1,$2,$3,$4,$5)`,

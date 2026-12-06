@@ -85,6 +85,22 @@ describe('PostgreSQL dataset field fidelity', () => {
     },
   );
 
+  // The final item fails after the first insert statement succeeds (#32637).
+  it('rolls back earlier inserts and the version bump when a large batch fails', async () => {
+    const dataset = await storage.createDataset({ name: 'bulk-rollback' });
+    const items = Array.from({ length: 1001 }, (_, index) => ({
+      input: index === 1000 ? '\u0000' : `item-${index}`,
+    }));
+
+    await expect(storage.batchInsertItems({ datasetId: dataset.id, items })).rejects.toThrow(
+      /unsupported Unicode escape sequence/,
+    );
+    expect((await storage.listItems({ datasetId: dataset.id, pagination: { page: 0, perPage: false } })).items).toEqual(
+      [],
+    );
+    expect((await storage.getDatasetById({ id: dataset.id }))?.version).toBe(dataset.version);
+  });
+
   it('keeps legacy SQL NULL absent and new JSON null distinct, including bulk tombstones', async () => {
     const dataset = await storage.createDataset({ name: 'nulls' });
     const item = await storage.addItem({ datasetId: dataset.id, externalId: 'legacy', input: 'before' });
