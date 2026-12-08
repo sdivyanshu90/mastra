@@ -1254,36 +1254,44 @@ function compareRelaxedOrder(
   const actualNames: string[] = actual.steps.map((s: TrajectoryStep) => s.name);
   const expectedNames: string[] = expected.steps.map((s: ExpectedStep) => s.name);
 
-  // Relaxed: the most expected steps that appear in order (longest common subsequence), extra steps are allowed
+  // If all expected steps appear in order, the longest subsequence is already known.
   const n = expected.steps.length;
   const m = actual.steps.length;
   const matches = (i: number, j: number) => expectedStepMatches(actual.steps[j]!, expected.steps[i]!);
-  const best: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      best[i]![j] = matches(i, j) ? best[i + 1]![j + 1]! + 1 : Math.max(best[i + 1]![j]!, best[i]![j + 1]!);
-    }
+  let matchedSteps = 0;
+  for (let j = 0; j < m && matchedSteps < n; j++) {
+    if (matches(matchedSteps, j)) matchedSteps++;
   }
 
-  // Earlier expected steps win ties
-  const matchedExpectedIndices = new Set<number>();
-  for (let i = 0, j = 0; i < n && j < m;) {
-    if (matches(i, j)) {
-      matchedExpectedIndices.add(i);
-      i++;
-      j++;
-    } else if (best[i]![j] === best[i]![j + 1]) {
-      j++;
-    } else {
-      i++;
+  let missingSteps: string[] = [];
+  if (matchedSteps < n) {
+    // A partial match needs the longest common subsequence to pick the best alignment.
+    const best: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        best[i]![j] = matches(i, j) ? best[i + 1]![j + 1]! + 1 : Math.max(best[i + 1]![j]!, best[i]![j + 1]!);
+      }
     }
-  }
-  const matchedSteps = matchedExpectedIndices.size;
 
-  // Missing steps = expected steps that were not matched (by name + stepType + data, not just name)
-  const missingSteps = expectedNames.filter((_, i) => !matchedExpectedIndices.has(i));
-  // Out-of-order steps = missing steps that the actual trajectory has by name
-  const outOfOrderSteps = missingSteps.filter(name => actualNames.includes(name));
+    // Earlier expected steps win ties.
+    const matchedExpectedIndices = new Set<number>();
+    for (let i = 0, j = 0; i < n && j < m;) {
+      if (matches(i, j)) {
+        matchedExpectedIndices.add(i);
+        i++;
+        j++;
+      } else if (best[i]![j] === best[i]![j + 1]) {
+        j++;
+      } else {
+        i++;
+      }
+    }
+    matchedSteps = matchedExpectedIndices.size;
+    missingSteps = expectedNames.filter((_, i) => !matchedExpectedIndices.has(i));
+  }
+
+  const actualSet = new Set(actualNames);
+  const outOfOrderSteps = missingSteps.filter(name => actualSet.has(name));
   const expectedSet = new Set(expectedNames);
   const extraSteps = actualNames.filter(name => !expectedSet.has(name));
 
