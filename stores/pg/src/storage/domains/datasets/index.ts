@@ -1176,57 +1176,48 @@ export class DatasetsPG extends DatasetsStorage {
           });
         }
 
-        // Fetch current items after taking the dataset lock, skipping missing or mismatched items.
-        const currentRows = await t.manyOrNone(
-          `SELECT ${ITEM_SELECT_COLUMNS} FROM ${itemsTable} WHERE "id" = ANY($1::text[]) AND "datasetId" = $2 AND "validTo" IS NULL AND "isDeleted" = false`,
+        // Skip the version bump when the request has no current items in this dataset.
+        const currentItem = await t.oneOrNone(
+          `SELECT 1 FROM ${itemsTable} WHERE "id" = ANY($1::text[]) AND "datasetId" = $2 AND "validTo" IS NULL AND "isDeleted" = false LIMIT 1`,
           [input.itemIds, input.datasetId],
         );
-        const currentItems = currentRows.map(row => this.transformItemRow(row));
-        if (currentItems.length === 0) return;
+        if (!currentItem) return;
 
-        const parentOrganizationId = dataset.organizationId ?? null;
-        const parentProjectId = dataset.projectId ?? null;
-
-        // 1. Single version bump
-        const row = await t.one(
+        const { version: newVersion } = await t.one<{ version: number }>(
           `UPDATE ${datasetsTable} SET "version" = "version" + 1 WHERE "id" = $1 RETURNING "version"`,
           [input.datasetId],
         );
-        const newVersion = row.version as number;
 
-        // 2. For each item: close old row + insert tombstone
-        for (const item of currentItems) {
-          await t.none(
-            `UPDATE ${itemsTable} SET "validTo" = $1 WHERE "id" = $2 AND "validTo" IS NULL AND "isDeleted" = false`,
-            [newVersion, item.id],
-          );
-          await t.none(
-            `INSERT INTO ${itemsTable} ("id","datasetId","datasetVersion","externalId","organizationId","projectId","validTo","isDeleted","input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ","updatedAt","updatedAtZ") VALUES ($1,$2,$3,$4,$5,$6,NULL,true,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
-            [
-              item.id,
-              input.datasetId,
-              newVersion,
-              item.externalId ?? null,
-              parentOrganizationId,
-              parentProjectId,
-              JSON.stringify(item.input),
-              jsonDataArg(item.groundTruth),
-              jsonDataArg(item.expectedTrajectory),
-              jsonbArg(item.toolMocks),
-              item.unmockedToolPolicy ?? null,
-              jsonbArg(item.scorerIds),
-              jsonbArg(item.requestContext),
-              jsonbArg(item.metadata),
-              jsonbArg(item.source),
-              item.createdAt.toISOString(),
-              item.createdAt.toISOString(),
-              nowIso,
-              nowIso,
-            ],
-          );
-        }
+        // Copy the closed rows in SQL to keep historical payloads and their JSON nulls intact.
+        await t.none(
+          `WITH closed AS (
+             UPDATE ${itemsTable} SET "validTo" = $3
+             WHERE "id" = ANY($1::text[]) AND "datasetId" = $2 AND "validTo" IS NULL AND "isDeleted" = false
+             RETURNING "id", "externalId", "input", "groundTruth", "expectedTrajectory", "toolMocks",
+                       "unmockedToolPolicy", "scorerIds", "requestContext", "metadata", "source", "createdAt", "createdAtZ"
+           )
+           INSERT INTO ${itemsTable} (
+             "id", "datasetId", "datasetVersion", "externalId", "organizationId", "projectId", "validTo",
+             "isDeleted", "input", "groundTruth", "expectedTrajectory", "toolMocks", "unmockedToolPolicy",
+             "scorerIds", "requestContext", "metadata", "source", "createdAt", "createdAtZ", "updatedAt", "updatedAtZ"
+           )
+           SELECT "id", $2, $3, "externalId", $4, $5, NULL, true, COALESCE("input", 'null'),
+                  "groundTruth", "expectedTrajectory", "toolMocks", "unmockedToolPolicy", "scorerIds",
+                  "requestContext", "metadata", "source",
+                  COALESCE("createdAtZ" AT TIME ZONE 'UTC', "createdAt"),
+                  COALESCE("createdAtZ", "createdAt" AT TIME ZONE 'UTC'),
+                  $6::timestamptz AT TIME ZONE 'UTC', $6::timestamptz
+           FROM closed`,
+          [
+            input.itemIds,
+            input.datasetId,
+            newVersion,
+            dataset.organizationId ?? null,
+            dataset.projectId ?? null,
+            nowIso,
+          ],
+        );
 
-        // 3. Single dataset_version row
         await t.none(
           `INSERT INTO ${versionsTable} ("id","datasetId","version","createdAt","createdAtZ") VALUES ($1,$2,$3,$4,$5)`,
           [versionId, input.datasetId, newVersion, nowIso, nowIso],

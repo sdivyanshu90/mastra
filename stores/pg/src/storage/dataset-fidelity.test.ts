@@ -116,6 +116,39 @@ describe('PostgreSQL dataset field fidelity', () => {
     }
   });
 
+  // The old deletion issued two item writes per ID (#32778).
+  it('deletes a set of current items together while keeping prior versions available', async () => {
+    const dataset = await storage.createDataset({ name: 'batch-delete' });
+    const otherDataset = await storage.createDataset({ name: 'unrelated' });
+    const otherItem = await storage.addItem({ datasetId: otherDataset.id, input: 'keep' });
+    const items = await storage.batchInsertItems({
+      datasetId: dataset.id,
+      items: Array.from({ length: 12 }, (_, i) => ({ input: i, groundTruth: i === 0 ? null : false })),
+    });
+    const version = dataset.version + 1;
+    const ids = items.map(item => item.id);
+
+    const querySpy = vi.spyOn(Client.prototype, 'query');
+    let writes: number;
+    try {
+      await storage.batchDeleteItems({ datasetId: dataset.id, itemIds: [...ids, ids[0]!, otherItem.id, 'missing'] });
+      writes = querySpy.mock.calls.filter(([query]) => {
+        const sql = typeof query === 'string' ? query : (query as { text?: string })?.text;
+        return /\b(UPDATE|INSERT INTO)\b/.test(sql ?? '') && sql?.includes('mastra_dataset_items');
+      }).length;
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    expect(writes).toBe(1);
+    expect(await storage.getItemsByVersion({ datasetId: dataset.id, version: version + 1 })).toEqual([]);
+    expect(await storage.getItemsByVersion({ datasetId: dataset.id, version })).toHaveLength(items.length);
+    expect((await storage.getItemHistory(ids[0]!))[0]).toMatchObject({ isDeleted: true, input: 0, groundTruth: null });
+    expect(await storage.getItemById({ id: otherItem.id })).toEqual(otherItem);
+    await storage.batchDeleteItems({ datasetId: dataset.id, itemIds: ids });
+    expect((await storage.getDatasetById({ id: dataset.id }))?.version).toBe(version + 1);
+  });
+
   it('keeps legacy SQL NULL absent and new JSON null distinct, including bulk tombstones', async () => {
     const dataset = await storage.createDataset({ name: 'nulls' });
     const item = await storage.addItem({ datasetId: dataset.id, externalId: 'legacy', input: 'before' });
