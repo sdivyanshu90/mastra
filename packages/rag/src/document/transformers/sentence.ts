@@ -36,45 +36,35 @@ export class SentenceTransformer extends TextTransformer {
     if (!text) return [];
 
     const sentences: LocatedChunk[] = [];
-    let currentSentence = '';
     // Index in `text` where the current raw (untrimmed) sentence begins.
     let sentenceStart = 0;
-    let i = 0;
 
-    const pushSentence = () => {
-      const trimmed = currentSentence.trim();
+    const pushSentence = (end: number) => {
+      const raw = text.slice(sentenceStart, end);
+      const trimmed = raw.trim();
       if (trimmed.length > 0) {
         // Offsets are absolute UTF-16 positions: the raw start plus the whitespace
         // that trimming removed from the front.
-        const leading = currentSentence.length - currentSentence.trimStart().length;
+        const leading = raw.length - raw.trimStart().length;
         sentences.push({ text: trimmed, startIndex: sentenceStart + leading });
       }
     };
 
-    while (i < text.length) {
-      const char = text[i];
-      if (!char) break; // Safety check
-
-      currentSentence += char;
-
-      if (this.sentenceEnders.includes(char)) {
-        const remainingText = text.slice(i + 1);
-
-        if (this.isRealSentenceBoundary(currentSentence, remainingText, char)) {
-          pushSentence();
-          currentSentence = '';
-          sentenceStart = i + 1;
-        }
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i]!;
+      if (this.sentenceEnders.includes(char) && this.isRealSentenceBoundary(text, sentenceStart, i, char)) {
+        pushSentence(i + 1);
+        sentenceStart = i + 1;
       }
-      i++;
     }
 
-    pushSentence();
+    pushSentence(text.length);
 
     return sentences;
   }
 
-  private isRealSentenceBoundary(currentSentence: string, remainingText: string, ender: string): boolean {
+  private isRealSentenceBoundary(text: string, sentenceStart: number, endIndex: number, ender: string): boolean {
+    const remainingText = text.slice(endIndex + 1);
     if (!remainingText.trim()) {
       return true;
     }
@@ -93,13 +83,14 @@ export class SentenceTransformer extends TextTransformer {
       return true;
     }
 
-    const trimmed = currentSentence.trim();
-    const words = trimmed.split(/\s+/);
-    const lastWord = words[words.length - 1] || '';
-    const baseWord = lastWord.slice(0, -1);
-    const previous = words.length >= 2 ? words[words.length - 2] : undefined;
-    // Text before the final word, used to spot an earlier numbered-list marker.
-    const prefix = lastWord ? trimmed.slice(0, trimmed.length - lastWord.length) : trimmed;
+    let wordStart = endIndex;
+    while (wordStart > sentenceStart && !/\s/.test(text[wordStart - 1]!)) wordStart--;
+    const baseWord = text.slice(wordStart, endIndex);
+    if (!/^\d+$/.test(baseWord)) return !this.isCommonAbbreviation(baseWord);
+
+    // Only numbers need the preceding text to distinguish a list marker from a sentence ending.
+    const prefix = text.slice(sentenceStart, wordStart).trimStart();
+    const previous = prefix.trimEnd().split(/\s+/).at(-1);
 
     // A bare integer ending in a period is a numbered-list marker (not a sentence-final
     // number) when one of these holds:
@@ -119,22 +110,20 @@ export class SentenceTransformer extends TextTransformer {
     const startsLine = /^\s*$/.test(prefix.slice(prefix.lastIndexOf('\n') + 1));
     const hasEarlierMarker = /(?:^|\s)\d+\.\s/.test(prefix);
     const startsColonList = previous !== undefined && previous.endsWith(':') && /^\s*\S+\s+\d+\.\s/.test(remainingText);
-    const isListMarker =
-      /^\d+$/.test(baseWord) &&
-      (!previous ||
-        this.sentenceEnders.includes(previous.slice(-1)) ||
-        startsLine ||
-        hasEarlierMarker ||
-        startsColonList);
-
-    return !this.isCommonAbbreviation(baseWord, isListMarker);
+    return !(
+      !previous ||
+      this.sentenceEnders.includes(previous.slice(-1)) ||
+      startsLine ||
+      hasEarlierMarker ||
+      startsColonList
+    );
   }
 
   private isAsciiEnder(ender: string): boolean {
     return ender.length === 1 && ender.charCodeAt(0) < 128;
   }
 
-  private isCommonAbbreviation(word: string, isListMarker = false): boolean {
+  private isCommonAbbreviation(word: string): boolean {
     // Common titles
     const titles = ['Dr', 'Mr', 'Mrs', 'Ms', 'Prof', 'Sr', 'Jr'];
     if (titles.includes(word)) {
@@ -151,12 +140,6 @@ export class SentenceTransformer extends TextTransformer {
     // the following name just like `J.`.
     if (/^\p{Lu}$/u.test(word)) {
       return true;
-    }
-
-    // Numbers (versions, decimals): a bare integer is only an abbreviation in a numbered
-    // list context, so sentence-final numbers can end a sentence.
-    if (/^\d+$/.test(word)) {
-      return isListMarker;
     }
 
     // Time abbreviations
