@@ -92,8 +92,11 @@ class RecordingDbClient extends RecordingDbClientBase {
     return id ? ((this.threads.get(String(id)) as T | undefined) ?? null) : null;
   }
 
-  override async manyOrNone<T = any>(query: string): Promise<T[]> {
+  override async manyOrNone<T = any>(query: string, values?: QueryValues): Promise<T[]> {
     if (query?.includes('information_schema.columns')) return [];
+    if (query.includes('mastra_threads') && Array.isArray(values?.[0])) {
+      return values[0].flatMap(id => (this.threads.has(id) ? [{ id } as T] : []));
+    }
     throw new Error('not implemented');
   }
 
@@ -264,14 +267,13 @@ describe('MemoryPG.saveMessages', () => {
       ],
     });
 
-    expect(client.txClient.queries).toHaveLength(4);
-    const [threadLock, insertQuery, firstThreadUpdate, secondThreadUpdate] = client.txClient.queries;
+    expect(client.txClient.queries).toHaveLength(3);
+    const [threadLock, insertQuery, threadUpdate] = client.txClient.queries;
     // Every touched thread is locked, in one statement, before any message row.
     expect(threadLock!.query).toContain('FOR NO KEY UPDATE');
     expect(threadLock!.values).toEqual([['thread-1', 'thread-2']]);
     expect(insertQuery!.query).toContain('INSERT INTO "public"."mastra_messages"');
-    expect(firstThreadUpdate!.values![2]).toBe('thread-1');
-    expect(secondThreadUpdate!.values![2]).toBe('thread-2');
+    expect(threadUpdate!.values![2]).toEqual(['thread-1', 'thread-2']);
   });
 
   it('rejects messages for any missing thread before opening a transaction', async () => {

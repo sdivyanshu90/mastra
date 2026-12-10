@@ -346,7 +346,8 @@ describe.each([
       expect((await messageIdsOf(thread.id)).sort()).toEqual(messages.map(m => m.id).sort());
     });
 
-    it('updates each thread of a save across threads in the commit flight', async () => {
+    // Checks and touches used to send one statement per thread (#32949).
+    it('checks and updates all threads of a cross-thread save together', async () => {
       const first = await storedThread();
       const second = await storedThread();
 
@@ -355,13 +356,15 @@ describe.each([
       );
 
       expect(error).toBeUndefined();
-      expect(beforeBegin(sent)).toEqual(['read', 'read']);
+      expect(beforeBegin(sent)).toEqual(['read']);
       expect(trips).toEqual(
         expectedKinds([
           ['BEGIN', 'lock'],
-          ['upsert', 'update', 'update', 'COMMIT'],
+          ['upsert', 'update', 'COMMIT'],
         ]),
       );
+      expect(await messageIdsOf(first.id)).toHaveLength(1);
+      expect(await messageIdsOf(second.id)).toHaveLength(1);
     });
 
     it("rejects a stale writer's fence once and saves nothing", async () => {
@@ -441,7 +444,10 @@ describe.each([
       const read = pool.query.bind(pool);
       const spy = vi.spyOn(pool, 'query').mockImplementation(((text: string, values: unknown[]) => {
         const result = read(text, values);
-        if (typeof text === 'string' && /^SELECT \* FROM \S*mastra_threads" WHERE id = \$1$/.test(text)) {
+        if (
+          typeof text === 'string' &&
+          /^SELECT id FROM \S*mastra_threads" WHERE id = ANY\(\$1::text\[\]\)$/.test(text)
+        ) {
           return result.then(async (reply: unknown) => {
             await admin.query(`DELETE FROM ${threads} WHERE id = $1`, [thread.id]);
             return reply;

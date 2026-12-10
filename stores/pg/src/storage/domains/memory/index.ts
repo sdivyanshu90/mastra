@@ -2075,9 +2075,14 @@ export class MemoryPG extends MemoryStorage {
           },
         });
 
+      const threadsTable = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
+      const existingThreads = await this.#db.client.manyOrNone<{ id: string }>(
+        `SELECT id FROM ${threadsTable} WHERE id = ANY($1::text[])`,
+        [[...threadIds]],
+      );
+      const existingThreadIds = new Set(existingThreads.map(thread => thread.id));
       for (const threadIdToCheck of threadIds) {
-        const thread = await this.#getThreadById(this.#db.client, { threadId: threadIdToCheck });
-        if (!thread) throw threadNotFound(threadIdToCheck);
+        if (!existingThreadIds.has(threadIdToCheck)) throw threadNotFound(threadIdToCheck);
       }
 
       // Sorted because a save can move rows out of a thread it does not lock: unsorted, it could
@@ -2096,7 +2101,7 @@ export class MemoryPG extends MemoryStorage {
           if (!locked.has(threadIdToCheck)) throw threadNotFound(threadIdToCheck);
         }
         if (sendsFlightsTogether(t) && messagesToSave.length <= MAX_MESSAGES_PER_INSERT) {
-          const writes = [this.#messageUpsert(tableName, messagesToSave), ...this.#threadTouches(threadIds)];
+          const writes = [this.#messageUpsert(tableName, messagesToSave), this.#threadTouch(threadIds)];
           await runFlight(t, () => this.#sendStatements(t, writes), { commit: true });
         } else {
           // Building ahead pays off only for one batch travelling together; several would all be held at
@@ -2150,9 +2155,8 @@ export class MemoryPG extends MemoryStorage {
       );
       await t.none(query, values);
     }
-    for (const { query, values } of this.#threadTouches(threadIds)) {
-      await t.none(query, values);
-    }
+    const { query, values } = this.#threadTouch(threadIds);
+    await t.none(query, values);
   }
 
   /** The upsert of one batch of messages. */
@@ -2199,17 +2203,17 @@ export class MemoryPG extends MemoryStorage {
   }
 
   /** Sets the `updatedAt` of each thread a message save wrote to, stamped now. */
-  #threadTouches(threadIds: Set<string>): SqlStatement[] {
+  #threadTouch(threadIds: Set<string>): SqlStatement {
     const threadTableName = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
     const now = toUtcISOString(new Date());
-    return [...threadIds].map(threadIdToUpdate => ({
+    return {
       query: `UPDATE ${threadTableName}
               SET
                 "updatedAt" = $1,
                 "updatedAtZ" = $2
-              WHERE id = $3`,
-      values: [now, now, threadIdToUpdate],
-    }));
+              WHERE id = ANY($3::text[])`,
+      values: [now, now, [...threadIds]],
+    };
   }
 
   /** Issues `statements` on `t` in order and returns their promises, one per statement, for a commit flight. */
