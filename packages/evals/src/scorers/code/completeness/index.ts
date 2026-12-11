@@ -53,28 +53,35 @@ function calculateCoverage({ original, simplified }: { original: string[]; simpl
     return simplified.length === 0 ? 1 : 0;
   }
 
-  // Exact matching for short words (3 chars or less), substring matching for longer words
-  const covered = original.filter(element =>
-    simplified.some(s => {
-      const elem = normalizeString(element);
-      const simp = normalizeString(s);
+  const simplifiedByLength = new Map<number, Set<string>>();
+  for (const word of simplified) {
+    const term = normalizeString(word);
+    let terms = simplifiedByLength.get(term.length);
+    if (!terms) {
+      terms = new Set();
+      simplifiedByLength.set(term.length, terms);
+    }
+    terms.add(term);
+  }
 
-      // For short words (3 chars or less), require exact match
-      if (elem.length <= 3) {
-        return elem === simp;
+  const covered = original.filter(element => {
+    const term = normalizeString(element);
+    const length = term.length;
+    if (simplifiedByLength.get(length)?.has(term)) return true;
+    // Short terms require an exact match.
+    if (length <= 3) return false;
+
+    for (const [candidateLength, candidates] of simplifiedByLength) {
+      // Same-length terms can only match exactly, and other lengths need over 60% overlap.
+      if (candidateLength === length || Math.min(length, candidateLength) / Math.max(length, candidateLength) <= 0.6) {
+        continue;
       }
-
-      // For longer words, require substantial overlap (more than 60% of the longer word)
-      const longer = elem.length > simp.length ? elem : simp;
-      const shorter = elem.length > simp.length ? simp : elem;
-
-      if (longer.includes(shorter)) {
-        return shorter.length / longer.length > 0.6;
+      for (const candidate of candidates) {
+        if (candidateLength > length ? candidate.includes(term) : term.includes(candidate)) return true;
       }
-
-      return false;
-    }),
-  );
+    }
+    return false;
+  });
   return covered.length / original.length;
 }
 
@@ -104,10 +111,11 @@ export function createCompletenessScorer() {
       const inputElements = extractElements(inputDoc);
       const outputElements = extractElements(outputDoc);
 
+      const outputSet = new Set(outputElements);
       return {
         inputElements,
         outputElements,
-        missingElements: inputElements.filter(e => !outputElements.includes(e)),
+        missingElements: inputElements.filter(e => !outputSet.has(e)),
         elementCounts: {
           input: inputElements.length,
           output: outputElements.length,
