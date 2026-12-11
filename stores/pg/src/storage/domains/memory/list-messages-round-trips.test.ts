@@ -6,7 +6,7 @@ import { MemoryPG } from './index';
 /**
  * Fake client that answers the three queries the message paging code can send:
  * the page query with the skinny scalar `COUNT(*)` subquery, the fallback `COUNT(*)`,
- * and the two queries of the include (semantic recall) read.
+ * and the exact-ID include read.
  *
  * `block()` holds every `manyOrNone` result until `release()`. A test uses that
  * to look at the queries that are in flight at the same time.
@@ -40,13 +40,6 @@ class MessageQueryClient extends RecordingDbClientBase {
     await this.#gate;
     if (query.includes('AS "__total"')) {
       return this.pageRows.map(row => ({ ...row, __total: String(this.windowTotal) })) as T[];
-    }
-    if (query.includes('thread_id, "createdAt" FROM')) {
-      return this.includeRows.map(row => ({
-        id: row.id,
-        thread_id: row.threadId,
-        createdAt: row.createdAt,
-      })) as T[];
     }
     return this.includeRows as T[];
   }
@@ -187,7 +180,8 @@ describe('MemoryPG message paging round-trips', () => {
 
     expect(inFlight).toHaveLength(2);
     expect(inFlight.some(query => query.includes('AS "__total"'))).toBe(true);
-    expect(inFlight.some(query => query.includes('thread_id, "createdAt" FROM'))).toBe(true);
+    expect(inFlight.some(query => query.includes('WHERE id = ANY($1::text[])'))).toBe(true);
+    expect(client.queries).toHaveLength(2);
     expect(result.messages.map(message => message.id)).toEqual(['message-1', 'message-2', 'message-9']);
   });
 

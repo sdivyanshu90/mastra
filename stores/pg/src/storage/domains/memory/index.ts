@@ -1357,11 +1357,20 @@ export class MemoryPG extends MemoryStorage {
     const tableName = getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.#schema) });
     const selectColumns = `id, content, role, type, "createdAt", "createdAtZ", thread_id AS "threadId", "resourceId"`;
 
-    // Phase 1: Batch-fetch metadata for all target messages in a single query.
-    // This eliminates the correlated subselects that previously ran per-subquery.
     const targetIds = include.map(inc => inc.id).filter(Boolean);
     if (targetIds.length === 0) return null;
 
+    if (include.every(item => (item.withPreviousMessages ?? 0) === 0 && (item.withNextMessages ?? 0) === 0)) {
+      const resourceCondition = resourceId ? ' AND "resourceId" = $2' : '';
+      return this.#db.readClient.manyOrNone<MessageRowFromDB>(
+        `SELECT ${selectColumns} FROM ${tableName}
+         WHERE id = ANY($1::text[])${resourceCondition}
+         ORDER BY "createdAt" ASC, id ASC`,
+        resourceId ? [targetIds, resourceId] : [targetIds],
+      );
+    }
+
+    // Phase 1: Batch-fetch metadata for the context-window queries.
     const idPlaceholders = targetIds.map((_, i) => '$' + (i + 1)).join(', ');
     const targetResourceCondition = resourceId ? ` AND "resourceId" = $${targetIds.length + 1}` : '';
     // Found by message id, so without a resource a queued row named here is returned as stored.
